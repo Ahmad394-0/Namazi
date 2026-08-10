@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="manifest" href="/manifest.json">
+  <title>Prayer Times</title>
+  <style>
+    html,
+    body {
+      overscroll-behavior: none;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      height: 100%;
+      margin: 0;
+      background: #0f172a;
+      color: #f1f5f9;
+      font-family: -apple-system, system-ui, sans-serif;
+    }
+
+    #app {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      text-align: center;
+      padding: 24px;
+      box-sizing: border-box;
+    }
+
+    #prayer-name {
+      font-size: 2.5rem;
+      font-weight: 600;
+      text-transform: capitalize;
+    }
+
+    #times {
+      font-size: 1.1rem;
+      color: #94a3b8;
+    }
+
+    #city {
+      font-size: 0.9rem;
+      color: #64748b;
+    }
+
+    #status {
+      font-size: 0.85rem;
+      color: #64748b;
+      margin-top: 24px;
+    }
+
+    button {
+      margin-top: 24px;
+      padding: 10px 18px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: transparent;
+      color: #f1f5f9;
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="app">
+    <div id="city"></div>
+    <div id="prayer-name">Loading</div>
+    <div id="times"></div>
+    <div id="status"></div>
+    <button id="refresh-location">Refresh location</button>
+  </div>
+
+  <script type="module">
+    import { Coordinates, CalculationMethod, PrayerTimes, Madhab } from 'https://unpkg.com/adhan@4.4.4/lib/esm/Adhan.js';
+
+    const LOCATION_KEY = 'prayerAppLocation';
+    const nameEl = document.getElementById('prayer-name');
+    const timesEl = document.getElementById('times');
+    const cityEl = document.getElementById('city');
+    const statusEl = document.getElementById('status');
+    const refreshBtn = document.getElementById('refresh-location');
+
+    let flipTimer = null;
+
+    function fmt(date) {
+      return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Karachi' });
+    }
+
+    function buildParams() {
+      const params = CalculationMethod.Karachi();
+      params.madhab = Madhab.Hanafi;
+      return params;
+    }
+
+    function addDays(date, days) {
+      const result = new Date(date);
+      result.setDate(result.getDate() + days);
+      return result;
+    }
+
+    function getWindowsForDate(lat, lng, date) {
+      const coordinates = new Coordinates(lat, lng);
+      const params = buildParams();
+      const today = new PrayerTimes(coordinates, date, params);
+      const tomorrow = new PrayerTimes(coordinates, addDays(date, 1), params);
+      return [
+        { name: 'fajr', start: today.fajr, end: today.sunrise },
+        { name: 'dhuhr', start: today.dhuhr, end: today.asr },
+        { name: 'asr', start: today.asr, end: today.maghrib },
+        { name: 'maghrib', start: today.maghrib, end: today.isha },
+        { name: 'isha', start: today.isha, end: tomorrow.fajr }
+      ];
+    }
+
+    function getCurrentWindow(lat, lng, now) {
+      const todayWindows = getWindowsForDate(lat, lng, now);
+      if (now < todayWindows[0].start) {
+        const yesterday = addDays(now, -1);
+        const yesterdayWindows = getWindowsForDate(lat, lng, yesterday);
+        return { current: yesterdayWindows[yesterdayWindows.length - 1], next: null };
+      }
+      const current = todayWindows.find(w => now >= w.start && now < w.end) || null;
+      const next = current ? null : (todayWindows.find(w => w.start > now) || null);
+      return { current, next };
+    }
+
+    // There is a real gap between Fajr's end (sunrise) and Dhuhr's start,
+    // nothing in the window table covers it. When that happens, show the
+    // upcoming prayer instead of nothing, and flip to it the moment it starts.
+    function render(lat, lng) {
+      const now = new Date();
+      const { current, next } = getCurrentWindow(lat, lng, now);
+
+      if (current) {
+        nameEl.textContent = current.name;
+        timesEl.textContent = `${fmt(current.start)} to ${fmt(current.end)}`;
+        if (flipTimer) clearTimeout(flipTimer);
+        const msUntilEnd = current.end.getTime() - now.getTime();
+        flipTimer = setTimeout(() => render(lat, lng), Math.max(msUntilEnd, 1000));
+        return;
+      }
+
+      if (next) {
+        nameEl.textContent = `Next: ${next.name}`;
+        timesEl.textContent = `starts ${fmt(next.start)}`;
+        if (flipTimer) clearTimeout(flipTimer);
+        const msUntilNext = next.start.getTime() - now.getTime();
+        flipTimer = setTimeout(() => render(lat, lng), Math.max(msUntilNext, 1000));
+        return;
+      }
+
+      nameEl.textContent = 'Unable to compute';
+    }
+
+    // FIX: this fetch had no timeout. If the server hangs (which is what
+    // was happening before the server.js fix), this await would sit
+    // forever too, and the try/catch fallback below would never run
+    // because a hang never rejects. AbortSignal.timeout forces this to
+    // give up after 8 seconds so the fallback (cache locally, render
+    // anyway with no city name) actually gets a chance to run.
+    async function saveLocation(lat, lng) {
+      try {
+        const response = await fetch('/api/location', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat, lng }),
+          signal: AbortSignal.timeout(8000)
+        });
+        const record = await response.json();
+        localStorage.setItem(LOCATION_KEY, JSON.stringify(record));
+        return record;
+      } catch {
+        const record = { lat, lng, city: null };
+        localStorage.setItem(LOCATION_KEY, JSON.stringify(record));
+        return record;
+      }
+    }
+
+    // FIX: getCurrentPosition previously had no options object, which
+    // means the default timeout is Infinity. On a laptop relying on
+    // Wi-Fi based geolocation (your own spec, section 11, already flags
+    // this as unreliable), a slow or failed GPS fix could hang here with
+    // zero feedback, identical symptom to what you were seeing. Now it
+    // gives up after 15 seconds and tells you why.
+    function requestLocation() {
+      statusEl.textContent = 'Requesting location...';
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude } = position.coords;
+          const record = await saveLocation(latitude, longitude);
+          statusEl.textContent = '';
+          cityEl.textContent = record.city || '';
+          render(record.lat, record.lng);
+        },
+        (err) => {
+          statusEl.textContent = err.code === err.TIMEOUT
+            ? 'Location request timed out. Check that Location Services is on, then tap Refresh location.'
+            : `Location error: ${err.message}`;
+        },
+        { timeout: 15000, maximumAge: 0, enableHighAccuracy: true }
+      );
+    }
+
+    function init() {
+      const cached = localStorage.getItem(LOCATION_KEY);
+      if (cached) {
+        const record = JSON.parse(cached);
+        cityEl.textContent = record.city || '';
+        render(record.lat, record.lng);
+      } else {
+        requestLocation();
+      }
+    }
+
+    refreshBtn.addEventListener('click', requestLocation);
+    init();
+
+    // Registers the offline app-shell cache. Doesn't block init(), the
+    // app renders immediately either way, this just makes the *next*
+    // load resilient if Termux's server is briefly unreachable.
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.log('service worker registration failed:', err.message);
+      });
+    }
+  </script>
+</body>
+
+</html>

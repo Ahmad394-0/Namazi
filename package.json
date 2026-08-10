@@ -1,0 +1,15 @@
+{
+  "name": "prayer-app",
+  "version": "1.0.0",
+  "description": "Personal local prayer times app, Karachi method, Hanafi madhab",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test-calc.js"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "adhan": "^4.4.4"
+  }
+}
